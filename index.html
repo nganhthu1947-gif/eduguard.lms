@@ -145,6 +145,8 @@
     let showAnswerKeyInGrading = true;
     let examDocZoom = 100;
     let answerKeyZoom = 100;
+    let activeAudioTrackId = null;
+    let audioPlaybackRate = 1;
     let selectedParentChildId = null;
     let draftExam = state.draftExam || null;
     let activeSession = null; // Student active exam session
@@ -759,6 +761,7 @@
         audioName: '',
         audioDataUrl: null,
         audioTtsText: '',
+        audioTracks: [],
         assignedTo: studentIds,
         status: 'active',
         sections: []
@@ -778,53 +781,107 @@
         window.speechSynthesis.cancel();
       }
       isAudioPlaying = false;
+      activeAudioTrackId = null;
     }
 
-    function playExamAudio(exam) {
-      if (!activeSession) return;
-      if (isAudioPlaying) {
-        showToast('File nghe đang phát!', 'info');
-        return;
+    function getExamAudioTracks(exam) {
+      if (!exam) return [];
+      if (Array.isArray(exam.audioTracks) && exam.audioTracks.length > 0) {
+        return exam.audioTracks;
       }
-      if (exam.maxAudioPlays > 0 && activeSession.audioPlaysUsed >= exam.maxAudioPlays) {
-        showToast('Bạn đã hết số lần nghe cho phép!', 'error');
+      if (exam.audioType && exam.audioType !== 'none') {
+        return [{
+          id: 'legacy_audio',
+          title: exam.audioName || 'Bài nghe 1',
+          audioType: exam.audioType,
+          audioName: exam.audioName || 'Audio đính kèm',
+          audioDataUrl: exam.audioDataUrl || null,
+          audioTtsText: exam.audioTtsText || '',
+          maxPlays: exam.maxAudioPlays !== undefined ? Number(exam.maxAudioPlays) : 2
+        }];
+      }
+      return [];
+    }
+
+    function syncLegacyAudioFields(examObj) {
+      if (!examObj) return;
+      const tracks = Array.isArray(examObj.audioTracks) ? examObj.audioTracks : [];
+      if (tracks.length > 0) {
+        examObj.audioType = tracks[0].audioType;
+        examObj.audioName = tracks[0].audioName || tracks[0].title || 'Audio';
+        examObj.audioDataUrl = tracks[0].audioDataUrl || null;
+        examObj.audioTtsText = tracks[0].audioTtsText || '';
+      } else {
+        examObj.audioType = 'none';
+        examObj.audioName = '';
+        examObj.audioDataUrl = null;
+        examObj.audioTtsText = '';
+      }
+    }
+
+    function playExamAudio(exam, trackId) {
+      if (!activeSession) return;
+      const tracks = getExamAudioTracks(exam);
+      const track = tracks.find(t => t.id === trackId) || tracks[0];
+      if (!track) return;
+
+      if (isAudioPlaying) {
+        showToast('Đang có một bài nghe đang phát, vui lòng chờ phát xong!', 'info');
         return;
       }
 
-      activeSession.audioPlaysUsed += 1;
+      if (!activeSession.audioTrackPlays) activeSession.audioTrackPlays = {};
+      const maxPlays = track.maxPlays !== undefined && track.maxPlays !== null ? Number(track.maxPlays) : Number(exam.maxAudioPlays || 0);
+      const usedForTrack = Number(activeSession.audioTrackPlays[track.id] || 0);
+
+      if (maxPlays > 0 && usedForTrack >= maxPlays) {
+        showToast('Bạn đã hết số lần nghe cho bài này!', 'error');
+        return;
+      }
+
+      activeSession.audioTrackPlays[track.id] = usedForTrack + 1;
+      activeSession.audioPlaysUsed = (activeSession.audioPlaysUsed || 0) + 1;
       isAudioPlaying = true;
+      activeAudioTrackId = track.id;
       renderExamAudioWidget(exam);
 
-      if (exam.audioType === 'file' && exam.audioDataUrl) {
-        currentAudioObj = new Audio(exam.audioDataUrl);
+      if (track.audioType === 'file' && track.audioDataUrl) {
+        currentAudioObj = new Audio(track.audioDataUrl);
+        currentAudioObj.playbackRate = audioPlaybackRate;
         currentAudioObj.onended = () => {
           isAudioPlaying = false;
+          activeAudioTrackId = null;
           renderExamAudioWidget(exam);
         };
         currentAudioObj.onerror = () => {
           isAudioPlaying = false;
+          activeAudioTrackId = null;
           showToast('Không thể phát file âm thanh.', 'error');
           renderExamAudioWidget(exam);
         };
         currentAudioObj.play().catch(() => {
           isAudioPlaying = false;
+          activeAudioTrackId = null;
           renderExamAudioWidget(exam);
         });
-      } else if (exam.audioType === 'tts_sample' && window.speechSynthesis) {
-        const utter = new SpeechSynthesisUtterance(exam.audioTtsText || 'Sample listening audio.');
+      } else if (track.audioType === 'tts_sample' && window.speechSynthesis) {
+        const utter = new SpeechSynthesisUtterance(track.audioTtsText || 'Sample listening audio.');
         utter.lang = 'en-US';
-        utter.rate = 0.92;
+        utter.rate = audioPlaybackRate;
         utter.onend = () => {
           isAudioPlaying = false;
+          activeAudioTrackId = null;
           renderExamAudioWidget(exam);
         };
         utter.onerror = () => {
           isAudioPlaying = false;
+          activeAudioTrackId = null;
           renderExamAudioWidget(exam);
         };
         window.speechSynthesis.speak(utter);
       } else {
         isAudioPlaying = false;
+        activeAudioTrackId = null;
         renderExamAudioWidget(exam);
       }
     }
@@ -832,48 +889,85 @@
     function renderExamAudioWidget(exam) {
       const container = document.getElementById('exam-audio-widget');
       if (!container || !activeSession) return;
-      const max = exam.maxAudioPlays;
-      const used = activeSession.audioPlaysUsed;
-      const exhausted = max > 0 && used >= max;
+      const tracks = getExamAudioTracks(exam);
+      if (tracks.length === 0) {
+        container.innerHTML = '';
+        return;
+      }
+      if (!activeSession.audioTrackPlays) activeSession.audioTrackPlays = {};
+      const speeds = [0.75, 1, 1.25, 1.5, 2];
 
       container.innerHTML = `
-        <div class="bg-white border border-indigo-200/90 rounded-2xl p-4 shadow-sm">
-          <div class="flex items-center gap-3.5">
-            <button id="btn-play-exam-audio" ${exhausted || isAudioPlaying ? 'disabled' : ''}
-              class="w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition shadow-sm ${
-                exhausted
-                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                  : isAudioPlaying
-                    ? 'bg-indigo-500 text-white animate-pulse cursor-wait'
-                    : 'bg-indigo-600 hover:bg-indigo-700 text-white'
-              }">
-              <i data-lucide="${isAudioPlaying ? 'volume-2' : exhausted ? 'lock' : 'play'}" class="w-5 h-5 ${!isAudioPlaying && !exhausted ? 'ml-0.5' : ''}"></i>
-            </button>
-            <div class="flex-1 min-w-0">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="text-sm font-bold text-slate-900 truncate">File nghe: ${escapeHtml(exam.audioName || 'Audio đính kèm')}</div>
-                <div class="text-xs font-semibold ${exhausted ? 'text-rose-600' : 'text-indigo-700'}">
-                  ${isAudioPlaying ? 'Đang phát...' : exhausted ? 'Đã hết lượt nghe' : 'Sẵn sàng'}
-                </div>
-              </div>
-              <div class="text-xs text-slate-500 mt-0.5">
-                Số lần nghe cho phép: <span class="font-bold text-slate-800">${used} / ${max > 0 ? max : '∞'} lần</span>
-              </div>
-              <div class="mt-2 h-1.5 w-full bg-indigo-100 rounded-full overflow-hidden">
-                <div class="h-full bg-indigo-600 rounded-full transition-all duration-500" style="width: ${isAudioPlaying ? '65%' : (used > 0 ? '100%' : '0%')}"></div>
-              </div>
+        <div class="bg-white border border-indigo-200/90 rounded-2xl p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div class="text-xs font-extrabold text-indigo-900 flex items-center gap-1.5">
+              <i data-lucide="headphones" class="w-4 h-4 text-indigo-600"></i>
+              <span>Bài nghe (${tracks.length} phần)</span>
+            </div>
+            <div class="flex items-center gap-1">
+              <span class="text-[11px] font-semibold text-slate-500 mr-1">Tốc độ:</span>
+              ${speeds.map(sp => `
+                <button type="button" data-audio-speed="${sp}" class="px-2 py-0.5 rounded-md text-[11px] font-bold border transition ${
+                  audioPlaybackRate === sp
+                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300'
+                }">${sp}x</button>
+              `).join('')}
             </div>
           </div>
-          <p class="mt-2.5 text-[11px] text-slate-500">
-            Nhấn nút Phát để bắt đầu nghe. Lưu ý: Không tua lại khi đang tính lượt nghe.
+
+          <div class="space-y-2.5">
+            ${tracks.map((track, idx) => {
+              const max = track.maxPlays !== undefined && track.maxPlays !== null ? Number(track.maxPlays) : Number(exam.maxAudioPlays || 0);
+              const used = Number(activeSession.audioTrackPlays[track.id] || 0);
+              const exhausted = max > 0 && used >= max;
+              const isThisPlaying = isAudioPlaying && activeAudioTrackId === track.id;
+              return `
+                <div class="p-3 rounded-xl border ${isThisPlaying ? 'border-indigo-400 bg-indigo-50/40' : 'border-slate-200 bg-slate-50/50'} flex items-center gap-3">
+                  <button type="button" data-play-track="${track.id}" ${exhausted || isAudioPlaying ? 'disabled' : ''}
+                    class="w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition shadow-sm ${
+                      exhausted
+                        ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                        : isThisPlaying
+                          ? 'bg-indigo-500 text-white animate-pulse cursor-wait'
+                          : isAudioPlaying
+                            ? 'bg-slate-300 text-white cursor-not-allowed'
+                            : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                    }">
+                    <i data-lucide="${isThisPlaying ? 'volume-2' : exhausted ? 'lock' : 'play'}" class="w-4 h-4 ${!isThisPlaying && !exhausted ? 'ml-0.5' : ''}"></i>
+                  </button>
+                  <div class="flex-1 min-w-0">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="text-xs font-bold text-slate-900 truncate">${idx + 1}. ${escapeHtml(track.title || track.audioName || 'Bài nghe ' + (idx + 1))}</div>
+                      <div class="text-[11px] font-semibold ${exhausted ? 'text-rose-600' : isThisPlaying ? 'text-indigo-700' : 'text-slate-500'}">
+                        ${isThisPlaying ? `Đang phát (${audioPlaybackRate}x)...` : exhausted ? 'Hết lượt nghe' : `Đã nghe: ${used}/${max > 0 ? max : '∞'}`}
+                      </div>
+                    </div>
+                    <div class="mt-1.5 h-1.5 w-full bg-indigo-100 rounded-full overflow-hidden">
+                      <div class="h-full bg-indigo-600 rounded-full transition-all duration-300" style="width: ${isThisPlaying ? '65%' : (used > 0 ? '100%' : '0%')}"></div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <p class="text-[11px] text-slate-500">
+            Có thể đổi tốc độ phát (0.75x – 2x) ngay cả khi đang nghe. Không tua lại khi đang tính lượt.
           </p>
         </div>
       `;
       if (window.lucide) lucide.createIcons();
-      const btn = document.getElementById('btn-play-exam-audio');
-      if (btn && !exhausted && !isAudioPlaying) {
-        btn.onclick = () => playExamAudio(exam);
-      }
+
+      container.querySelectorAll('[data-play-track]').forEach(btn => {
+        btn.onclick = () => playExamAudio(exam, btn.getAttribute('data-play-track'));
+      });
+      container.querySelectorAll('[data-audio-speed]').forEach(btn => {
+        btn.onclick = () => {
+          audioPlaybackRate = Number(btn.getAttribute('data-audio-speed')) || 1;
+          if (currentAudioObj) currentAudioObj.playbackRate = audioPlaybackRate;
+          renderExamAudioWidget(exam);
+        };
+      });
     }
 
     // ==========================================
@@ -889,6 +983,7 @@
         startTime: Date.now(),
         remainingSec: exam.timeLimitMin * 60,
         audioPlaysUsed: 0,
+        audioTrackPlays: {},
         tabSwitches: 0,
         violationLogs: [],
         answers: {},
@@ -1334,7 +1429,7 @@
                     </div>
                     <div>
                       <div class="text-slate-400">Giới hạn nghe</div>
-                      <div class="font-bold text-slate-800">${exam.audioType === 'none' ? 'Không có' : (exam.maxAudioPlays > 0 ? exam.maxAudioPlays + ' lần' : 'Không giới hạn')}</div>
+                      <div class="font-bold text-slate-800">${(() => { const tr = getExamAudioTracks(exam); return tr.length === 0 ? 'Không có' : tr.length + ' bài nghe'; })()}</div>
                     </div>
                     <div>
                       <div class="text-slate-400">Thoát tab tối đa</div>
@@ -1468,25 +1563,38 @@
                 </div>
               </div>
 
-              <div class="pt-3 border-t border-slate-100">
-                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Tích hợp file nghe (nếu có)</label>
+              <div class="pt-3 border-t border-slate-100 space-y-2.5">
+                <label class="block text-xs font-semibold text-slate-700">Tích hợp bài nghe (có thể thêm nhiều bài)</label>
                 <div class="flex flex-wrap items-center gap-2">
                   <label class="px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer flex items-center gap-1.5">
                     <i data-lucide="music" class="w-3.5 h-3.5 text-indigo-600"></i>
-                    <span>Tải file MP3/WAV</span>
-                    <input id="input-audio-file" type="file" accept="audio/*" class="hidden" />
+                    <span>+ Thêm file MP3/WAV</span>
+                    <input id="input-audio-file" type="file" accept="audio/*" multiple class="hidden" />
                   </label>
                   <button id="btn-attach-sample-audio" type="button" class="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700">
-                    Dùng file nghe mẫu
+                    + Thêm bài nghe mẫu
                   </button>
-                  ${draftExam.audioType !== 'none' ? `
-                    <button id="btn-clear-audio" type="button" class="px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50">Xóa audio</button>
+                  ${getExamAudioTracks(draftExam).length > 0 ? `
+                    <button id="btn-clear-audio" type="button" class="px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50">Xóa tất cả</button>
                   ` : ''}
                 </div>
-                ${draftExam.audioType !== 'none' ? `
-                  <div class="mt-2 text-xs text-emerald-700 font-medium flex items-center gap-1.5">
-                    <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
-                    <span>Đã gắn: ${escapeHtml(draftExam.audioName)}</span>
+                ${getExamAudioTracks(draftExam).length > 0 ? `
+                  <div class="space-y-2 max-h-48 overflow-y-auto pr-1 custom-scrollbar">
+                    ${getExamAudioTracks(draftExam).map((tr, idx) => `
+                      <div class="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex flex-wrap items-center gap-2 text-xs">
+                        <span class="font-bold text-emerald-700 shrink-0">#${idx + 1}</span>
+                        <input type="text" data-track-title="${tr.id}" value="${escapeHtml(tr.title || tr.audioName || '')}" placeholder="Tên bài nghe..."
+                          class="flex-1 min-w-[140px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500" />
+                        <div class="flex items-center gap-1 shrink-0">
+                          <span class="text-[11px] text-slate-500">Nghe tối đa:</span>
+                          <input type="number" min="0" max="20" data-track-max-plays="${tr.id}" value="${tr.maxPlays ?? draftExam.maxAudioPlays ?? 2}" title="0 = không giới hạn"
+                            class="w-12 px-1.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-bold text-center" />
+                        </div>
+                        <button type="button" data-remove-audio-track="${tr.id}" class="p-1 rounded-lg text-rose-600 hover:bg-rose-100" title="Xóa bài nghe này">
+                          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                        </button>
+                      </div>
+                    `).join('')}
                   </div>
                 ` : ''}
               </div>
@@ -2158,7 +2266,7 @@
                           <div>• Số câu hỏi: <strong>${getTotalQuestionsCount(exam)} câu</strong></div>
                           <div>• Thời gian làm bài: <strong>${exam.timeLimitMin} phút</strong></div>
                           <div>• Số lần làm bài: <strong>${att.isUnlimited ? att.used + ' / Không giới hạn' : att.used + ' / ' + att.allowed + ' lượt'}</strong></div>
-                          ${exam.audioType !== 'none' ? `<div>• File nghe: <strong>Tối đa ${exam.maxAudioPlays > 0 ? exam.maxAudioPlays + ' lần' : 'Không giới hạn'}</strong></div>` : ''}
+                          ${(() => { const tr = getExamAudioTracks(exam); return tr.length > 0 ? `<div>• Bài nghe: <strong>${tr.length} bài</strong> (có chỉnh tốc độ)</div>` : ''; })()}
                           <div class="text-rose-600 font-medium">• Quy định chống gian lận: Tối đa rời tab <strong>${exam.maxTabSwitches} lần</strong></div>
                         </div>
                       </div>
@@ -2416,7 +2524,7 @@
             </div>
 
             <div class="p-4 overflow-auto flex-1 custom-scrollbar space-y-4 select-none">
-              ${exam.audioType !== 'none' ? `<div id="exam-audio-widget"></div>` : ''}
+              ${getExamAudioTracks(exam).length > 0 ? `<div id="exam-audio-widget"></div>` : ''}
 
               <div id="exam-doc-zoom-wrap" style="width: ${examDocZoom}%; font-size: ${examDocZoom}%; transition: width 0.15s ease;">
                 ${exam.docType === 'pdf' && exam.docDataUrl ? `
@@ -2784,6 +2892,17 @@
         const v = Number(maxAttEl.value);
         draftExam.maxAttempts = Number.isNaN(v) ? 1 : Math.max(0, v);
       }
+      if (Array.isArray(draftExam.audioTracks)) {
+        document.querySelectorAll('[data-track-title]').forEach(el => {
+          const tr = draftExam.audioTracks.find(x => x.id === el.getAttribute('data-track-title'));
+          if (tr) tr.title = el.value;
+        });
+        document.querySelectorAll('[data-track-max-plays]').forEach(el => {
+          const tr = draftExam.audioTracks.find(x => x.id === el.getAttribute('data-track-max-plays'));
+          if (tr) tr.maxPlays = Math.max(0, Number(el.value) || 0);
+        });
+        syncLegacyAudioFields(draftExam);
+      }
 
       document.querySelectorAll('[data-sec-title]').forEach(el => {
         const sec = draftExam.sections.find(x => x.id === el.getAttribute('data-sec-title'));
@@ -2855,7 +2974,7 @@
       if (activeSession && !activeSession.finished) {
         const exam = state.exams.find(e => e.id === activeSession.examId);
         if (exam) {
-          if (exam.audioType !== 'none') renderExamAudioWidget(exam);
+          if (getExamAudioTracks(exam).length > 0) renderExamAudioWidget(exam);
           if (exam.docType === 'pdf' && exam.docDataUrl) renderOriginalPdfToCanvas(exam.docDataUrl);
         }
       }
@@ -3300,30 +3419,59 @@
       const draftTabLimit = document.getElementById('draft-tab-limit');
       if (draftTabLimit) draftTabLimit.oninput = (e) => { draftExam.maxTabSwitches = Math.max(0, Number(e.target.value) || 0); };
 
+      const ensureDraftTracks = () => {
+        if (!Array.isArray(draftExam.audioTracks) || draftExam.audioTracks.length === 0) {
+          draftExam.audioTracks = getExamAudioTracks(draftExam).slice();
+        }
+      };
+
       const audioFileInput = document.getElementById('input-audio-file');
       if (audioFileInput) {
         audioFileInput.onchange = (e) => {
-          const f = e.target.files[0];
-          if (!f) return;
-          const reader = new FileReader();
-          reader.onload = () => {
-            draftExam.audioType = 'file';
-            draftExam.audioName = f.name;
-            draftExam.audioDataUrl = reader.result;
-            showToast(`Đã đính kèm file nghe "${f.name}"`, 'success');
-            render();
-          };
-          reader.readAsDataURL(f);
+          const files = Array.from(e.target.files || []);
+          if (!files.length) return;
+          ensureDraftTracks();
+          let loaded = 0;
+          files.forEach(f => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              draftExam.audioTracks.push({
+                id: uid('aud'),
+                title: f.name.replace(/\.[^/.]+$/, ''),
+                audioType: 'file',
+                audioName: f.name,
+                audioDataUrl: reader.result,
+                audioTtsText: '',
+                maxPlays: draftExam.maxAudioPlays !== undefined ? Number(draftExam.maxAudioPlays) : 2
+              });
+              syncLegacyAudioFields(draftExam);
+              loaded += 1;
+              if (loaded === files.length) {
+                showToast(`Đã thêm ${files.length} bài nghe!`, 'success');
+                render();
+              }
+            };
+            reader.readAsDataURL(f);
+          });
         };
       }
 
       const sampleAudioBtn = document.getElementById('btn-attach-sample-audio');
       if (sampleAudioBtn) {
         sampleAudioBtn.onclick = () => {
-          draftExam.audioType = 'tts_sample';
-          draftExam.audioName = 'Listening_Sample_Track.mp3';
-          draftExam.audioTtsText = 'Listening section. Listen carefully and answer the questions. Today our school starts the Green Energy week.';
-          showToast('Đã gắn file nghe mẫu!', 'success');
+          ensureDraftTracks();
+          const num = draftExam.audioTracks.length + 1;
+          draftExam.audioTracks.push({
+            id: uid('aud'),
+            title: `Bài nghe mẫu ${num}`,
+            audioType: 'tts_sample',
+            audioName: `Listening_Sample_${num}.mp3`,
+            audioDataUrl: null,
+            audioTtsText: 'Listening section. Listen carefully and answer the questions. Today our school starts the Green Energy week.',
+            maxPlays: draftExam.maxAudioPlays !== undefined ? Number(draftExam.maxAudioPlays) : 2
+          });
+          syncLegacyAudioFields(draftExam);
+          showToast(`Đã thêm bài nghe mẫu #${num}!`, 'success');
           render();
         };
       }
@@ -3331,12 +3479,35 @@
       const clearAudioBtn = document.getElementById('btn-clear-audio');
       if (clearAudioBtn) {
         clearAudioBtn.onclick = () => {
-          draftExam.audioType = 'none';
-          draftExam.audioName = '';
-          draftExam.audioDataUrl = null;
+          draftExam.audioTracks = [];
+          syncLegacyAudioFields(draftExam);
           render();
         };
       }
+
+      document.querySelectorAll('[data-track-title]').forEach(el => {
+        el.oninput = () => {
+          ensureDraftTracks();
+          const tr = draftExam.audioTracks.find(x => x.id === el.getAttribute('data-track-title'));
+          if (tr) { tr.title = el.value; syncLegacyAudioFields(draftExam); }
+        };
+      });
+      document.querySelectorAll('[data-track-max-plays]').forEach(el => {
+        el.oninput = () => {
+          ensureDraftTracks();
+          const tr = draftExam.audioTracks.find(x => x.id === el.getAttribute('data-track-max-plays'));
+          if (tr) tr.maxPlays = Math.max(0, Number(el.value) || 0);
+        };
+      });
+      document.querySelectorAll('[data-remove-audio-track]').forEach(btn => {
+        btn.onclick = () => {
+          ensureDraftTracks();
+          const tid = btn.getAttribute('data-remove-audio-track');
+          draftExam.audioTracks = draftExam.audioTracks.filter(x => x.id !== tid);
+          syncLegacyAudioFields(draftExam);
+          render();
+        };
+      });
 
       document.querySelectorAll('[data-assign-student]').forEach(cb => {
         cb.onchange = () => {
@@ -3757,7 +3928,7 @@
               <ul class="list-disc list-inside text-xs space-y-1 text-slate-600">
                 <li>Thời gian làm bài: <strong>${ex.timeLimitMin} phút</strong></li>
                 <li>Giới hạn chuyển tab: <strong>${ex.maxTabSwitches} lần</strong> (vượt quá sẽ tự động nộp bài)</li>
-                ${ex.audioType !== 'none' ? `<li>Giới hạn file nghe: <strong>${ex.maxAudioPlays > 0 ? ex.maxAudioPlays + ' lần' : 'Không giới hạn'}</strong></li>` : ''}
+                ${(() => { const tr = getExamAudioTracks(ex); return tr.length > 0 ? `<li>Số bài nghe: <strong>${tr.length} bài</strong> (hỗ trợ chỉnh tốc độ 0.75x – 2x)</li>` : ''; })()}
               </ul>
             `,
             onConfirm: () => startStudentExam(examId)
