@@ -282,6 +282,17 @@ app.put('/api/submissions/:id/grade', (req, res) => {
   res.json({ submission: sub });
 });
 
+app.delete('/api/submissions/:id', (req, res) => {
+  const db = readDb();
+  const before = db.submissions.length;
+  db.submissions = db.submissions.filter(s => s.id !== req.params.id);
+  if (db.submissions.length === before) {
+    return res.status(404).json({ error: 'Không tìm thấy bài nộp' });
+  }
+  writeDb(db);
+  res.json({ ok: true });
+});
+
 app.listen(PORT, () => {
   console.log(`EduGuard LMS server running at http://localhost:${PORT}`);
 });

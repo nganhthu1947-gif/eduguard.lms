@@ -147,6 +147,8 @@
     let answerKeyZoom = 100;
     let activeAudioTrackId = null;
     let audioPlaybackRate = 1;
+    let audioVolume = 1;
+    let audioPrevVolume = 1;
     let selectedParentChildId = null;
     let draftExam = state.draftExam || null;
     let activeSession = null; // Student active exam session
@@ -747,6 +749,7 @@
         timeLimitMin: 15,
         maxAudioPlays: 2,
         maxTabSwitches: 1,
+        disableTabCheck: false,
         maxAttempts: 1,
         unlockedAttempts: {},
         docType: 'none', // 'none' | 'pdf' | 'html' | 'text'
@@ -848,6 +851,7 @@
       if (track.audioType === 'file' && track.audioDataUrl) {
         currentAudioObj = new Audio(track.audioDataUrl);
         currentAudioObj.playbackRate = audioPlaybackRate;
+        currentAudioObj.volume = audioVolume;
         currentAudioObj.onended = () => {
           isAudioPlaying = false;
           activeAudioTrackId = null;
@@ -868,6 +872,7 @@
         const utter = new SpeechSynthesisUtterance(track.audioTtsText || 'Sample listening audio.');
         utter.lang = 'en-US';
         utter.rate = audioPlaybackRate;
+        utter.volume = audioVolume;
         utter.onend = () => {
           isAudioPlaying = false;
           activeAudioTrackId = null;
@@ -904,15 +909,26 @@
               <i data-lucide="headphones" class="w-4 h-4 text-indigo-600"></i>
               <span>Bài nghe (${tracks.length} phần)</span>
             </div>
-            <div class="flex items-center gap-1">
-              <span class="text-[11px] font-semibold text-slate-500 mr-1">Tốc độ:</span>
-              ${speeds.map(sp => `
-                <button type="button" data-audio-speed="${sp}" class="px-2 py-0.5 rounded-md text-[11px] font-bold border transition ${
-                  audioPlaybackRate === sp
-                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300'
-                }">${sp}x</button>
-              `).join('')}
+            <div class="flex flex-wrap items-center gap-3">
+              <div class="flex items-center gap-1">
+                <span class="text-[11px] font-semibold text-slate-500 mr-1">Tốc độ:</span>
+                ${speeds.map(sp => `
+                  <button type="button" data-audio-speed="${sp}" class="px-2 py-0.5 rounded-md text-[11px] font-bold border transition ${
+                    audioPlaybackRate === sp
+                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300'
+                  }">${sp}x</button>
+                `).join('')}
+              </div>
+              <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5">
+                <button type="button" id="btn-audio-mute" class="text-slate-600 hover:text-indigo-600" title="${audioVolume === 0 ? 'Bật tiếng' : 'Tắt tiếng'}">
+                  <i data-lucide="${audioVolume === 0 ? 'volume-x' : audioVolume < 0.5 ? 'volume-1' : 'volume-2'}" class="w-3.5 h-3.5"></i>
+                </button>
+                <button type="button" id="btn-audio-vol-down" class="w-5 h-5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center leading-none" title="Giảm âm lượng">−</button>
+                <input id="input-audio-vol" type="range" min="0" max="100" step="5" value="${Math.round(audioVolume * 100)}" class="w-16 accent-indigo-600 cursor-pointer" title="Âm lượng" />
+                <button type="button" id="btn-audio-vol-up" class="w-5 h-5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center leading-none" title="Tăng âm lượng">+</button>
+                <span id="audio-vol-label" class="text-[11px] font-bold text-slate-700 w-8 text-right">${Math.round(audioVolume * 100)}%</span>
+              </div>
             </div>
           </div>
 
@@ -968,6 +984,49 @@
           renderExamAudioWidget(exam);
         };
       });
+
+      const applyVol = (valPct, rerenderIcon = false) => {
+        const clamped = Math.min(100, Math.max(0, Math.round(valPct)));
+        audioVolume = clamped / 100;
+        if (audioVolume > 0) audioPrevVolume = audioVolume;
+        if (currentAudioObj) currentAudioObj.volume = audioVolume;
+        const lbl = document.getElementById('audio-vol-label');
+        const slider = document.getElementById('input-audio-vol');
+        if (lbl) lbl.textContent = clamped + '%';
+        if (slider) slider.value = clamped;
+        if (rerenderIcon) {
+          const muteBtn = document.getElementById('btn-audio-mute');
+          if (muteBtn) {
+            const iconName = audioVolume === 0 ? 'volume-x' : audioVolume < 0.5 ? 'volume-1' : 'volume-2';
+            muteBtn.innerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5"></i>`;
+            if (window.lucide) lucide.createIcons();
+          }
+        }
+      };
+
+      const volSlider = document.getElementById('input-audio-vol');
+      if (volSlider) {
+        volSlider.oninput = (e) => applyVol(Number(e.target.value), true);
+      }
+      const volDown = document.getElementById('btn-audio-vol-down');
+      if (volDown) {
+        volDown.onclick = () => applyVol(Math.round(audioVolume * 100) - 10, true);
+      }
+      const volUp = document.getElementById('btn-audio-vol-up');
+      if (volUp) {
+        volUp.onclick = () => applyVol(Math.round(audioVolume * 100) + 10, true);
+      }
+      const muteBtn = document.getElementById('btn-audio-mute');
+      if (muteBtn) {
+        muteBtn.onclick = () => {
+          if (audioVolume > 0) {
+            audioPrevVolume = audioVolume;
+            applyVol(0, true);
+          } else {
+            applyVol(Math.round((audioPrevVolume || 1) * 100), true);
+          }
+        };
+      }
     }
 
     // ==========================================
@@ -1013,7 +1072,7 @@
       lastViolationTs = now;
 
       const exam = state.exams.find(e => e.id === activeSession.examId);
-      if (!exam) return;
+      if (!exam || exam.disableTabCheck) return;
 
       activeSession.tabSwitches += 1;
       const timeLabel = new Date().toLocaleTimeString('vi-VN');
@@ -1052,8 +1111,10 @@
 
     function startExamListeners(exam) {
       clearExamListeners();
-      document.addEventListener('visibilitychange', onVisibilityChange);
-      window.addEventListener('blur', onWindowBlur);
+      if (!exam.disableTabCheck) {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        window.addEventListener('blur', onWindowBlur);
+      }
 
       examTimerInterval = setInterval(() => {
         if (!activeSession || activeSession.finished) return;
@@ -1433,7 +1494,7 @@
                     </div>
                     <div>
                       <div class="text-slate-400">Thoát tab tối đa</div>
-                      <div class="font-bold text-rose-600">${exam.maxTabSwitches} lần</div>
+                      <div class="font-bold ${exam.disableTabCheck ? 'text-emerald-700' : 'text-rose-600'}">${exam.disableTabCheck ? 'Đã tắt' : exam.maxTabSwitches + ' lần'}</div>
                     </div>
                     <div>
                       <div class="text-slate-400">Số lần làm</div>
@@ -1552,9 +1613,9 @@
                     class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-rose-700 mb-1">Thoát tab tối đa</label>
-                  <input id="draft-tab-limit" type="number" min="0" max="10" value="${draftExam.maxTabSwitches}"
-                    class="w-full px-3 py-2 rounded-xl border border-rose-300 bg-rose-50/40 text-sm font-bold text-rose-700 focus:ring-2 focus:ring-rose-500 outline-none" />
+                  <label class="block text-xs font-semibold ${draftExam.disableTabCheck ? 'text-slate-400' : 'text-rose-700'} mb-1">Thoát tab tối đa</label>
+                  <input id="draft-tab-limit" type="number" min="0" max="10" value="${draftExam.maxTabSwitches}" ${draftExam.disableTabCheck ? 'disabled' : ''}
+                    class="w-full px-3 py-2 rounded-xl border ${draftExam.disableTabCheck ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed' : 'border-rose-300 bg-rose-50/40 text-rose-700'} text-sm font-bold focus:ring-2 focus:ring-rose-500 outline-none" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-indigo-700 mb-1">Số lần làm bài</label>
@@ -1562,6 +1623,10 @@
                     class="w-full px-3 py-2 rounded-xl border border-indigo-300 bg-indigo-50/40 text-sm font-bold text-indigo-700 focus:ring-2 focus:ring-indigo-500 outline-none" />
                 </div>
               </div>
+              <label class="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl hover:bg-slate-100 transition">
+                <input id="draft-disable-tab-check" type="checkbox" ${draftExam.disableTabCheck ? 'checked' : ''} class="rounded text-indigo-600 focus:ring-indigo-500" />
+                <span>Tắt tính năng giám sát thoát tab (cho phép học sinh chuyển tab thoải mái)</span>
+              </label>
 
               <div class="pt-3 border-t border-slate-100 space-y-2.5">
                 <label class="block text-xs font-semibold text-slate-700">Tích hợp bài nghe (có thể thêm nhiều bài)</label>
@@ -2092,6 +2157,10 @@
                 <i data-lucide="printer" class="w-3.5 h-3.5"></i>
                 <span>Xuất PDF</span>
               </button>
+              <button type="button" data-delete-sub="${sub.id}" class="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1.5" title="Xóa bài nộp này">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                <span>Xóa bài</span>
+              </button>
               <div id="detail-total-score" class="text-xs font-bold px-3 py-1.5 rounded-xl ${sub.isOfficialGraded ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}">
                 ${sub.isOfficialGraded ? 'Điểm chuẩn' : (sub.demoScore !== null && sub.demoScore !== undefined ? 'Điểm Demo' : 'Tổng điểm')}: ${totalScore !== null ? totalScore + ' điểm' : 'Chưa chấm'}
               </div>
@@ -2267,7 +2336,9 @@
                           <div>• Thời gian làm bài: <strong>${exam.timeLimitMin} phút</strong></div>
                           <div>• Số lần làm bài: <strong>${att.isUnlimited ? att.used + ' / Không giới hạn' : att.used + ' / ' + att.allowed + ' lượt'}</strong></div>
                           ${(() => { const tr = getExamAudioTracks(exam); return tr.length > 0 ? `<div>• Bài nghe: <strong>${tr.length} bài</strong> (có chỉnh tốc độ)</div>` : ''; })()}
-                          <div class="text-rose-600 font-medium">• Quy định chống gian lận: Tối đa rời tab <strong>${exam.maxTabSwitches} lần</strong></div>
+                          ${exam.disableTabCheck
+                            ? `<div class="text-emerald-700 font-medium">• Giám sát thoát tab: <strong>Đã tắt</strong> (được chuyển tab)</div>`
+                            : `<div class="text-rose-600 font-medium">• Quy định chống gian lận: Tối đa rời tab <strong>${exam.maxTabSwitches} lần</strong></div>`}
                         </div>
                       </div>
                       ${att.isLocked ? `
@@ -2447,7 +2518,7 @@
                 </div>
                 <div>
                   <div class="text-slate-400">Số lần thoát tab</div>
-                  <div class="font-bold ${sub.tabSwitches > 0 ? 'text-rose-600' : 'text-emerald-700'}">${sub.tabSwitches} / ${exam.maxTabSwitches}</div>
+                  <div class="font-bold ${!exam.disableTabCheck && sub.tabSwitches > 0 ? 'text-rose-600' : 'text-emerald-700'}">${exam.disableTabCheck ? 'Không giám sát' : sub.tabSwitches + ' / ' + exam.maxTabSwitches}</div>
                 </div>
                 <div>
                   <div class="text-slate-400">Số lần nghe Audio</div>
@@ -2493,10 +2564,17 @@
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
-              <div id="exam-violation-badge" class="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-xs font-bold flex items-center gap-1">
-                <i data-lucide="eye" class="w-3.5 h-3.5"></i>
-                <span>Thoát tab: ${activeSession.tabSwitches}/${exam.maxTabSwitches}</span>
-              </div>
+              ${exam.disableTabCheck ? `
+                <div class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-1">
+                  <i data-lucide="shield-off" class="w-3.5 h-3.5"></i>
+                  <span>Tắt giám sát tab</span>
+                </div>
+              ` : `
+                <div id="exam-violation-badge" class="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-xs font-bold flex items-center gap-1">
+                  <i data-lucide="eye" class="w-3.5 h-3.5"></i>
+                  <span>Thoát tab: ${activeSession.tabSwitches}/${exam.maxTabSwitches}</span>
+                </div>
+              `}
               <div class="px-3 py-1 rounded-full bg-slate-100 border border-slate-200 flex items-center gap-1.5 font-mono text-xs font-bold text-slate-800">
                 <i data-lucide="clock" class="w-3.5 h-3.5 text-indigo-600"></i>
                 <span id="exam-timer-text">${formatTime(activeSession.remainingSec)}</span>
@@ -2889,6 +2967,8 @@
       if (audEl) draftExam.maxAudioPlays = Math.max(0, Number(audEl.value) || 0);
       const tabEl = document.getElementById('draft-tab-limit');
       if (tabEl) draftExam.maxTabSwitches = Math.max(0, Number(tabEl.value) || 0);
+      const disTabEl = document.getElementById('draft-disable-tab-check');
+      if (disTabEl) draftExam.disableTabCheck = Boolean(disTabEl.checked);
       const maxAttEl = document.getElementById('draft-max-attempts');
       if (maxAttEl) {
         const v = Number(maxAttEl.value);
@@ -3147,7 +3227,8 @@
           const ex = state.exams.find(e => e.id === examId);
           if (!ex) return;
           draftExam = JSON.parse(JSON.stringify(ex));
-          draftExam.sections = getExamSections(draftExam);
+          draftExam.sections = JSON.parse(JSON.stringify(getExamSections(draftExam)));
+          draftExam.audioTracks = JSON.parse(JSON.stringify(getExamAudioTracks(draftExam)));
           draftExam._editingId = ex.id;
           state.teacherTab = 'create';
           saveState();
@@ -3249,12 +3330,15 @@
       document.querySelectorAll('[data-remove-sec]').forEach(btn => {
         btn.onclick = () => {
           const secId = btn.getAttribute('data-remove-sec');
+          syncDraftFromDom();
           draftExam.sections = draftExam.sections.filter(x => x.id !== secId);
+          saveState();
           render();
         };
       });
       document.querySelectorAll('[data-add-q-to-sec]').forEach(btn => {
         btn.onclick = () => {
+          syncDraftFromDom();
           const sec = draftExam.sections.find(x => x.id === btn.getAttribute('data-add-q-to-sec'));
           if (!sec) return;
           const lastType = sec.questions.length ? sec.questions[sec.questions.length - 1].type : 'mcq';
@@ -3269,7 +3353,7 @@
           const [secId, qId, oIdx] = el.getAttribute('data-q-correct-mcq').split(':');
           const sec = draftExam.sections.find(x => x.id === secId);
           const q = sec?.questions.find(x => x.id === qId);
-          if (q) q.correctIndex = Number(oIdx);
+          if (q) { q.correctIndex = Number(oIdx); saveState(); }
         };
       });
       document.querySelectorAll('[data-q-correct-tf]').forEach(el => {
@@ -3277,7 +3361,7 @@
           const [secId, qId, val] = el.getAttribute('data-q-correct-tf').split(':');
           const sec = draftExam.sections.find(x => x.id === secId);
           const q = sec?.questions.find(x => x.id === qId);
-          if (q) q.correctAnswer = val === 'true';
+          if (q) { q.correctAnswer = val === 'true'; saveState(); }
         };
       });
       document.querySelectorAll('[data-q-correct-fill]').forEach(el => {
@@ -3291,11 +3375,13 @@
             if (!Array.isArray(q.correctTexts)) q.correctTexts = [q.correctText || ''];
             q.correctTexts[gIdx] = el.value;
             if (gIdx === 0) q.correctText = el.value;
+            saveState();
           }
         };
       });
       document.querySelectorAll('[data-q-gap-delta]').forEach(btn => {
         btn.onclick = () => {
+          syncDraftFromDom();
           const [secId, qId, deltaStr] = btn.getAttribute('data-q-gap-delta').split(':');
           const sec = draftExam.sections.find(x => x.id === secId);
           const q = sec?.questions.find(x => x.id === qId);
@@ -3420,6 +3506,14 @@
       if (draftAudioLimit) draftAudioLimit.oninput = (e) => { draftExam.maxAudioPlays = Math.max(0, Number(e.target.value) || 0); };
       const draftTabLimit = document.getElementById('draft-tab-limit');
       if (draftTabLimit) draftTabLimit.oninput = (e) => { draftExam.maxTabSwitches = Math.max(0, Number(e.target.value) || 0); };
+      const draftDisableTab = document.getElementById('draft-disable-tab-check');
+      if (draftDisableTab) {
+        draftDisableTab.onchange = (e) => {
+          syncDraftFromDom();
+          draftExam.disableTabCheck = Boolean(e.target.checked);
+          render();
+        };
+      }
 
       const ensureDraftTracks = () => {
         if (!Array.isArray(draftExam.audioTracks) || draftExam.audioTracks.length === 0) {
@@ -3606,6 +3700,7 @@
       const publishBtn = document.getElementById('btn-publish-exam');
       if (publishBtn) {
         publishBtn.onclick = () => {
+          syncDraftFromDom();
           const titleInput = document.getElementById('draft-title');
           const titleVal = (titleInput ? titleInput.value : draftExam.title).trim();
           draftExam.title = titleVal;
@@ -3929,7 +4024,9 @@
               <p class="mb-2">Bạn sắp bắt đầu bài kiểm tra <strong>${escapeHtml(ex.title)}</strong>.</p>
               <ul class="list-disc list-inside text-xs space-y-1 text-slate-600">
                 <li>Thời gian làm bài: <strong>${ex.timeLimitMin} phút</strong></li>
-                <li>Giới hạn chuyển tab: <strong>${ex.maxTabSwitches} lần</strong> (vượt quá sẽ tự động nộp bài)</li>
+                ${ex.disableTabCheck
+                  ? `<li>Giám sát chuyển tab: <strong>Đã tắt</strong></li>`
+                  : `<li>Giới hạn chuyển tab: <strong>${ex.maxTabSwitches} lần</strong> (vượt quá sẽ tự động nộp bài)</li>`}
                 ${(() => { const tr = getExamAudioTracks(ex); return tr.length > 0 ? `<li>Số bài nghe: <strong>${tr.length} bài</strong> (hỗ trợ chỉnh tốc độ 0.75x – 2x)</li>` : ''; })()}
               </ul>
             `,
@@ -4140,6 +4237,29 @@
         btn.onclick = () => {
           const [exId, stId] = btn.getAttribute('data-unlock-attempt').split(':');
           unlockStudentAttempt(exId, stId);
+        };
+      });
+
+      document.querySelectorAll('[data-delete-sub]').forEach(btn => {
+        btn.onclick = () => {
+          const subId = btn.getAttribute('data-delete-sub');
+          const sub = state.submissions.find(s => s.id === subId);
+          if (!sub) return;
+          const st = state.users.find(u => u.id === sub.studentId);
+          showModal({
+            title: 'Xóa bài nộp của học sinh?',
+            danger: true,
+            confirmText: 'Xóa vĩnh viễn',
+            bodyHtml: `<p class="text-sm text-slate-700">Bạn có chắc muốn xóa bài nộp của học sinh <strong>${escapeHtml(st?.name || 'Học sinh')}</strong> (nộp lúc ${formatDate(sub.submittedAt)})? Thao tác này không thể hoàn tác.</p>`,
+            onConfirm: () => {
+              state.submissions = state.submissions.filter(s => s.id !== subId);
+              if (state.selectedSubmissionId === subId) state.selectedSubmissionId = null;
+              if (typeof hasBackend !== 'undefined' && hasBackend) { apiCall(`/api/submissions/${subId}`, 'DELETE').catch(() => {}); }
+              saveState();
+              render();
+              showToast('Đã xóa bài nộp của học sinh!', 'success');
+            }
+          });
         };
       });
 
